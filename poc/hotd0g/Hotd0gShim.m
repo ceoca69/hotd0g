@@ -189,8 +189,13 @@ NSDictionary *hd_list(NSString *path) {
 
         struct stat st;
         BOOL haveStat = (fp && lstat(fp, &st) == 0);
-        BOOL isLink = haveStat && S_ISLNK(st.st_mode);
-        BOOL isDir  = haveStat && S_ISDIR(st.st_mode);
+        // Prefer lstat metadata, but retain the directory-entry type when sandbox
+        // metadata lookup is denied. Without this fallback, real directories were
+        // emitted as ordinary files with size 0 and the recursive exporter stopped.
+        BOOL isLink = haveStat ? S_ISLNK(st.st_mode) : (e->d_type == DT_LNK);
+        BOOL isDir  = haveStat ? S_ISDIR(st.st_mode) : (e->d_type == DT_DIR);
+        BOOL isRegular = haveStat ? S_ISREG(st.st_mode) : (e->d_type == DT_REG);
+        BOOL typeKnown = haveStat || e->d_type != DT_UNKNOWN;
         NSString *linkTarget = nil;
         BOOL linkIsDir = NO;
         if (isLink) {
@@ -205,6 +210,8 @@ NSDictionary *hd_list(NSString *path) {
             @"path": full,
             @"isDir": @(isDir),
             @"isLink": @(isLink),
+            @"isRegular": @(isRegular),
+            @"typeKnown": @(typeKnown),
             @"linkTarget": linkTarget ?: @"",
             @"linkIsDir": @(linkIsDir),
             @"size": @(haveStat ? (unsigned long long)st.st_size : 0),

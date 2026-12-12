@@ -191,27 +191,45 @@ struct ContentView: View {
                                              failures: &failures,
                                              depth: depth + 1)
                 } catch { failures += 1 }
-            } else {
+            } else if entry.bool("isRegular") {
                 do {
-                    guard let size = entry["size"] as? NSNumber else { failures += 1; continue }
-                    let expectedSize = size.uint64Value
-                    FileManager.default.createFile(atPath: target.path, contents: nil)
+                    // A failed stat used to report size=0, causing readable files to
+                    // be exported as empty files. Read in chunks until EOF instead;
+                    // when metadata supplies a nonzero size, also verify completeness.
+                    let expectedSize = (entry["size"] as? NSNumber)?.uint64Value ?? 0
+                    guard FileManager.default.createFile(atPath: target.path, contents: nil) else {
+                        throw NSError(domain: "hotd0g.export", code: 2,
+                                      userInfo: [NSLocalizedDescriptionKey: "Could not create destination file"])
+                    }
                     let handle = try FileHandle(forWritingTo: target)
                     defer { try? handle.close() }
                     var offset: UInt64 = 0
-                    while offset < expectedSize {
-                        let amount = min(UInt64(1024 * 1024), expectedSize - offset)
+                    while expectedSize == 0 || offset < expectedSize {
+                        let amount = expectedSize > 0
+                            ? min(UInt64(1024 * 1024), expectedSize - offset)
+                            : UInt64(1024 * 1024)
                         let result = asDict(hd_read(sourcePath, offset, amount))
-                        guard result.bool("ok"), let data = result["data"] as? Data, !data.isEmpty else {
+                        guard result.bool("ok"), let data = result["data"] as? Data else {
                             throw NSError(domain: "hotd0g.export", code: 1,
-                                          userInfo: [NSLocalizedDescriptionKey: "Read failed at offset \(offset)"])
+                                          userInfo: [NSLocalizedDescriptionKey: "Read failed at offset \(offset), errno=\(result["errnoValue"] ?? "?")"])
                         }
+                        if data.isEmpty { break } // EOF; also handles zero-byte files.
                         try handle.write(contentsOf: data)
                         offset += UInt64(data.count)
                         copiedBytes += UInt64(data.count)
+                        if expectedSize > 0 && offset >= expectedSize { break }
+                        if UInt64(data.count) < amount { break } // short read at EOF.
+                    }
+                    if expectedSize > 0 && offset != expectedSize {
+                        throw NSError(domain: "hotd0g.export", code: 3,
+                                      userInfo: [NSLocalizedDescriptionKey: "Incomplete read: expected \(expectedSize), got \(offset) bytes"])
                     }
                     copiedFiles += 1
                 } catch { failures += 1 }
+            } else {
+                // Unknown d_type plus unavailable stat: do not mislabel a directory
+                // or special node as an empty regular file.
+                failures += 1
             }
         }
     }

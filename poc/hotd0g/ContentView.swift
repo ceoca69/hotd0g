@@ -235,7 +235,7 @@ struct ContentView: View {
         // List the reached container and read the head of the first regular file.
         let entries = asDict(hd_list(resolved))["entries"] as? [[AnyHashable: Any]] ?? []
         console.append("[\(route)] listed \(entries.count) entries")
-        for e in entries.prefix(8) {
+        for e in entries {
             console.append("    \(e.bool("isDir") ? "d" : "-") \(e.str("name"))")
         }
         if let file = entries.first(where: { !$0.bool("isDir") }), !file.str("name").isEmpty {
